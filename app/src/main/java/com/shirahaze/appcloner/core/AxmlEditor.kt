@@ -67,6 +67,11 @@ object AxmlEditor {
                     }
                     element.name in PERMISSION_ELEMENTS && attr.name == "name" ->
                         swapPrefix(value)
+                    // provider等のandroid:permission系属性も、元のカスタム権限を
+                    // 指したままだと複製側で権限が一致しなくなる。
+                    attr.name in PERMISSION_ATTRIBUTES -> swapPrefix(value)
+                    element.name == "instrumentation" && attr.name == "targetPackage" &&
+                        value == originalPackage -> clonePackage
                     rewriteActions && element.name in ACTION_ELEMENTS && attr.name == "name" ->
                         swapPrefix(value)
                     else -> null
@@ -109,6 +114,9 @@ object AxmlEditor {
         "uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m"
     )
     private val ACTION_ELEMENTS = setOf("action", "category")
+    private val PERMISSION_ATTRIBUTES = setOf(
+        "permission", "readPermission", "writePermission"
+    )
 
     private class Attribute(val name: String, val valueStringIndex: Int?)
     private class Element(val name: String, val attributes: List<Attribute>)
@@ -121,7 +129,8 @@ object AxmlEditor {
         val stringPoolHeaderSize: Int,
         val styleCount: Int,
         val flags: Int,
-        val styleData: ByteArray?
+        val styleData: ByteArray?,
+        val styleOffsets: IntArray
     )
 
     // バイナリXMLのチャンクを走査し、文字列プールと開始要素を集める。
@@ -139,6 +148,7 @@ object AxmlEditor {
         var styleCount = 0
         var flags = 0
         var styleData: ByteArray? = null
+        var styleOffsets = IntArray(0)
         val elements = mutableListOf<Element>()
 
         while (offset + 8 <= data.size) {
@@ -164,6 +174,9 @@ object AxmlEditor {
                     }
                     if (styleCount > 0 && stylesStart > 0) {
                         styleData = data.copyOfRange(offset + stylesStart, offset + size)
+                        styleOffsets = IntArray(styleCount) { i ->
+                            buf.getInt(offset + headerSize + (stringCount + i) * 4)
+                        }
                     }
                 }
                 CHUNK_START_ELEMENT -> {
@@ -178,7 +191,7 @@ object AxmlEditor {
         val resultStrings = strings ?: throw IllegalArgumentException("no string pool")
         return Parsed(
             resultStrings, elements, poolOffset, poolSize,
-            poolHeaderSize, styleCount, flags, styleData
+            poolHeaderSize, styleCount, flags, styleData, styleOffsets
         )
     }
 
@@ -286,8 +299,11 @@ object AxmlEditor {
         for ((i, rel) in offsets.withIndex()) {
             buf.putInt(headerSize + i * 4, rel)
         }
-        // Style offsets are copied from the original pool when present.
-        // (Manifest string pools normally have no styles.)
+        // スタイルのオフセット表も元の値を引き継ぐ（スタイルデータ自体は
+        // 文字列データの後ろにそのままコピーするため相対位置は変わらない）。
+        for ((i, rel) in parsed.styleOffsets.withIndex()) {
+            buf.putInt(headerSize + (strings.size + i) * 4, rel)
+        }
         buf.position(stringsStart)
         buf.put(stringData.toByteArray())
         if (styleData.isNotEmpty()) buf.put(styleData)

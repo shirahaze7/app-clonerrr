@@ -53,14 +53,20 @@ object ApkCloner {
             log("署名中...")
             sign(unsigned, outputApk, signingKey)
             log("署名を検証中...")
-            val result = ApkVerifier.Builder(outputApk).build().verify()
+            // 分割APKのmanifestにはminSdkが書かれていないことがあり、
+            // そのままだと古いAPIレベル前提でv1署名の検証に失敗扱いになる。
+            // このアプリの対応下限であるAPI 26で検証する。
+            val result = ApkVerifier.Builder(outputApk)
+                .setMinCheckedPlatformVersion(26)
+                .build()
+                .verify()
             if (result.isVerified) {
                 log(
                     "署名検証OK (v1=${result.isVerifiedUsingV1Scheme}, " +
                         "v2=${result.isVerifiedUsingV2Scheme}, v3=${result.isVerifiedUsingV3Scheme})"
                 )
             } else {
-                val errors = result.errors.joinToString { it.toString() }
+                val errors = result.allErrors.joinToString { it.toString() }
                 throw IllegalStateException("署名検証に失敗しました: $errors")
             }
         } finally {
@@ -84,40 +90,30 @@ object ApkCloner {
         }
 
         var done = 0
+        val seenNames = mutableSetOf<String>()
         ZipInputStream(FileInputStream(sourceApk)).use { zip ->
             ZipOutputStream(FileOutputStream(unsigned)).use { out ->
                 var entry = zip.nextEntry
                 while (entry != null) {
                     val name = entry.name
-                    // 旧署名ファイルは除去し、それ以外は内容に応じて書き換える。
-                    if (isSignatureEntry(name)) {
-                        log("旧署名を除去: $name")
-                    } else if (!entry.isDirectory) {
-                        var bytes = zip.readBytes()
-                        bytes = when {
-                            name == "AndroidManifest.xml" -> AxmlEditor.rewriteManifest(
-                                bytes, originalPackage, clonePackage,
-                                rewriteActions = sameLength, log = log
+                    when {
+                        // 旧署名ファイルは除去する。
+                        isSignatureEntry(name) -> log("旧署名を除去: $name")
+                        entry.isDirectory -> Unit
+                        // 同名エントリがあるAPKでは、2つ目以降を落とさないと
+                        // ZipOutputStreamが例外を投げる。
+                        !seenNames.add(name) -> log("重複エントリをスキップ: $name")
+                        // 書き換えが必要なエントリだけメモリに読み込む。
+                        needsRewrite(name, sameLength) -> {
+                            val bytes = rewriteEntry(
+                                name, zip.readBytes(),
+                                originalPackage, clonePackage, sameLength, log
                             )
-                            name == "resources.arsc" -> BytePatch.patchArsc(
-                                bytes, originalPackage, clonePackage, log
-                            )
-                            sameLength && isDex(name) -> {
-                                val count = BytePatch.replaceAll(
-                                    bytes,
-                                    originalPackage.toByteArray(Charsets.UTF_8),
-                                    clonePackage.toByteArray(Charsets.UTF_8)
-                                )
-                                if (count > 0) log("$name: パッケージ名文字列を${count}件置換")
-                                bytes
-                            }
-                            sameLength && name.startsWith("res/") && name.endsWith(".xml") ->
-                                AxmlEditor.rewriteExactPackageStrings(
-                                    bytes, originalPackage, clonePackage
-                                ) ?: bytes
-                            else -> bytes
+                            writeEntry(out, entry, bytes)
                         }
-                        writeEntry(out, entry, bytes)
+                        // それ以外（.soやアセット等の大きいファイル）は
+                        // メモリに載せずストリーミングでコピーする。
+                        else -> copyEntryStreaming(out, entry, zip)
                     }
                     done++
                     progress(done, total)
@@ -127,10 +123,73 @@ object ApkCloner {
         }
     }
 
+    // 書き換え対象のエントリかどうかを判定する。
+    private fun needsRewrite(name: String, sameLength: Boolean): Boolean =
+        name == "AndroidManifest.xml" ||
+            name == "resources.arsc" ||
+            (sameLength && isDex(name)) ||
+            (name.startsWith("res/") && name.endsWith(".xml"))
+
+    // エントリの種類に応じて内容を書き換える。
+    private fun rewriteEntry(
+        name: String,
+        bytes: ByteArray,
+        originalPackage: String,
+        clonePackage: String,
+        sameLength: Boolean,
+        log: (String) -> Unit
+    ): ByteArray = when {
+        name == "AndroidManifest.xml" -> AxmlEditor.rewriteManifest(
+            bytes, originalPackage, clonePackage,
+            rewriteActions = sameLength, log = log
+        )
+        name == "resources.arsc" -> BytePatch.patchArsc(
+            bytes, originalPackage, clonePackage, log
+        )
+        isDex(name) -> {
+            val count = BytePatch.replaceAll(
+                bytes,
+                originalPackage.toByteArray(Charsets.UTF_8),
+                clonePackage.toByteArray(Charsets.UTF_8)
+            )
+            if (count > 0) log("$name: パッケージ名文字列を${count}件置換")
+            bytes
+        }
+        // コンパイル済みリソースXMLは文字列プールを作り直すため、
+        // パッケージ名の長さが違っても書き換えられる。
+        else -> AxmlEditor.rewriteExactPackageStrings(
+            bytes, originalPackage, clonePackage
+        ) ?: bytes
+    }
+
+    // 書き換え不要なエントリを、圧縮方式を保ったままストリーミングでコピーする。
+    private fun copyEntryStreaming(
+        out: ZipOutputStream,
+        source: ZipEntry,
+        zip: ZipInputStream
+    ) {
+        if (source.method == ZipEntry.STORED && (source.size < 0 || source.crc < 0)) {
+            // STOREDなのにサイズ・CRCが分からない場合は読み込んでから書く。
+            writeEntry(out, source, zip.readBytes())
+            return
+        }
+        val entry = ZipEntry(source.name)
+        if (source.time > 0) entry.time = source.time
+        entry.method = source.method
+        if (source.method == ZipEntry.STORED) {
+            entry.size = source.size
+            entry.compressedSize = source.size
+            entry.crc = source.crc
+        }
+        out.putNextEntry(entry)
+        zip.copyTo(out, bufferSize = 64 * 1024)
+        out.closeEntry()
+    }
+
     // 元エントリの圧縮方式を保って書き出す（STOREDはCRCとサイズが必要）。
     private fun writeEntry(out: ZipOutputStream, source: ZipEntry, bytes: ByteArray) {
         val entry = ZipEntry(source.name)
-        entry.time = source.time
+        if (source.time > 0) entry.time = source.time
         if (source.method == ZipEntry.STORED) {
             entry.method = ZipEntry.STORED
             entry.size = bytes.size.toLong()

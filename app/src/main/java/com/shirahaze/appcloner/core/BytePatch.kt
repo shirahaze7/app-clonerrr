@@ -70,6 +70,7 @@ object BytePatch {
             if (offset == 0) {
                 val headerSize = (result[2].toInt() and 0xFF) or
                     ((result[3].toInt() and 0xFF) shl 8)
+                if (headerSize < 8) break
                 offset = headerSize
             } else {
                 offset += size
