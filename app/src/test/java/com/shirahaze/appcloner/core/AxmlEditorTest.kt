@@ -23,6 +23,7 @@ class AxmlEditorTest {
         val text = String(rewritten, Charsets.UTF_8)
         assertTrue(text.contains("com.example.ap2"))
         assertTrue(text.contains("com.example.ap2.provider"))
+        assertTrue(text.contains("com.example.ap2.READ"))
         assertTrue(text.contains("com.example.ap2.CUSTOM"))
         // クラス名はdex側の名前と一致させるため変更しない。
         assertTrue(text.contains("com.example.app.MainActivity"))
@@ -45,11 +46,14 @@ class AxmlEditorTest {
         assertTrue(text.contains("com.example.app.MainActivity"))
     }
 
+    companion object {
     // テスト用の最小バイナリXML（文字列プール＋開始要素）を組み立てる。
-    private fun buildManifest(): ByteArray {
+    // uses-sdkを含まないため、分割APKのmanifestに近い形になっている。
+    internal fun buildManifest(): ByteArray {
         val strings = listOf(
             "manifest", "package", "com.example.app",
             "provider", "authorities", "com.example.app.provider",
+            "readPermission", "com.example.app.READ",
             "activity", "name", "com.example.app.MainActivity",
             "permission", "com.example.app.CUSTOM"
         )
@@ -58,7 +62,10 @@ class AxmlEditorTest {
         val pool = buildStringPool(strings)
         val elements = ByteArrayOutputStream()
         elements.write(startElement(index("manifest"), listOf(index("package") to index("com.example.app"))))
-        elements.write(startElement(index("provider"), listOf(index("authorities") to index("com.example.app.provider"))))
+        elements.write(startElement(index("provider"), listOf(
+            index("authorities") to index("com.example.app.provider"),
+            index("readPermission") to index("com.example.app.READ")
+        )))
         elements.write(startElement(index("activity"), listOf(index("name") to index("com.example.app.MainActivity"))))
         elements.write(startElement(index("permission"), listOf(index("name") to index("com.example.app.CUSTOM"))))
 
@@ -133,5 +140,6 @@ class AxmlEditorTest {
             buf.putInt(offset + 16, attr.second) // data
         }
         return buf.array()
+    }
     }
 }
