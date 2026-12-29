@@ -22,7 +22,8 @@ import java.util.zip.ZipOutputStream
  *   so hardcoded references stay consistent
  *
  * Known limits of this prototype:
- * - split APKs are not handled (base APK only)
+ * - split APKs must be cloned one by one with the same signing key and
+ *   installed together in a single PackageInstaller session
  * - apps that verify their own signature will refuse to run
  * - native library alignment is not preserved specially
  */

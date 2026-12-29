@@ -20,7 +20,7 @@ APK書き換え方式でAndroidアプリを複製するツールです。
 
 ## 制限
 
-- 分割APKは未対応（ベースAPKのみ複製するため、動かないアプリがある）
+- 分割APK（App Bundle形式）はベースAPKと全分割APKを複製してまとめてインストールします
 - 自分の署名を検証するアプリは起動しないことがある
 - Google Play連携、課金、Play Integrity等は元のアプリとは別扱いになる
 - 複製先パッケージ名の長さが元と違う場合、dex内の文字列は書き換えないため互換性が下がる
@@ -71,8 +71,8 @@ You need to allow "install unknown apps" on first use.
 
 ## Limitations
 
-- Split APKs are not supported yet (only the base APK is cloned, so some
-  apps will not run)
+- Split APKs (App Bundles) are cloned together with the base APK and
+  installed in a single session
 - Apps that verify their own signature may refuse to start
 - Google Play services, billing, and Play Integrity treat the clone as a
   different app

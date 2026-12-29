@@ -202,8 +202,8 @@ class MainActivity : Activity() {
             append("元パッケージ: ${app.packageName}\n")
             append("複製先パッケージ名（同じ長さだと互換性が高くなります）:")
             if (!splits.isNullOrEmpty()) {
-                append("\n\n注意: このアプリは分割APK（${splits.size}件）です。")
-                append("試作版ではベースAPKのみ複製するため、動かない可能性があります。")
+                append("\n\nこのアプリは分割APK（${splits.size}件）です。")
+                append("ベースAPKと合わせて複製します。")
             }
         }
         val container = LinearLayout(this).apply {
@@ -269,29 +269,47 @@ class MainActivity : Activity() {
         // 進捗はダイアログとログに反映する。
         executor.execute {
             try {
-                val source = File(app.appInfo.sourceDir)
+                // 分割APKがある場合はベースAPKと全分割APKを同じ署名鍵で複製し、
+                // 1つのセッションでまとめてインストールする必要がある。
+                // ベースだけ入れると INSTALL_FAILED_MISSING_SPLIT になる。
+                val sources = listOf(app.appInfo.sourceDir) +
+                    (app.appInfo.splitSourceDirs?.toList() ?: emptyList())
                 val outDir = File(cacheDir, "clones").apply { mkdirs() }
-                val output = File(outDir, "$clonePackage.apk")
                 val signingKey = CertGen.loadOrCreate(filesDir)
                 log("複製開始: ${app.packageName} -> $clonePackage")
-                ApkCloner.clone(
-                    sourceApk = source,
-                    outputApk = output,
-                    originalPackage = app.packageName,
-                    clonePackage = clonePackage,
-                    signingKey = signingKey,
-                    log = { message -> log(message) },
-                    progress = { done, total ->
-                        runOnUiThread {
-                            progressBar.progress = if (total > 0) done * 100 / total else 0
-                            status.text = "APK書き換え中 $done / $total"
-                        }
+                if (sources.size > 1) {
+                    log("分割APK ${sources.size - 1}件を含めて複製します")
+                }
+                val outputs = sources.mapIndexed { index, path ->
+                    val source = File(path)
+                    val output = if (index == 0) {
+                        File(outDir, "$clonePackage.apk")
+                    } else {
+                        File(outDir, "$clonePackage-${source.name}")
                     }
-                )
-                log("複製APK作成完了: ${output.name} (${output.length() / 1024} KB)")
+                    log("複製中 (${index + 1}/${sources.size}): ${source.name}")
+                    ApkCloner.clone(
+                        sourceApk = source,
+                        outputApk = output,
+                        originalPackage = app.packageName,
+                        clonePackage = clonePackage,
+                        signingKey = signingKey,
+                        log = { message -> log(message) },
+                        progress = { done, total ->
+                            runOnUiThread {
+                                progressBar.progress =
+                                    if (total > 0) done * 100 / total else 0
+                                status.text =
+                                    "APK書き換え中 (${index + 1}/${sources.size}) $done / $total"
+                            }
+                        }
+                    )
+                    log("複製APK作成完了: ${output.name} (${output.length() / 1024} KB)")
+                    output
+                }
                 runOnUiThread {
                     dialog.dismiss()
-                    installApk(output, clonePackage)
+                    installApks(outputs, clonePackage)
                 }
             } catch (e: Exception) {
                 log("エラー: ${e.javaClass.simpleName}: ${e.message}")
@@ -303,8 +321,9 @@ class MainActivity : Activity() {
         }
     }
 
-    // 作成した複製APKをPackageInstallerセッション経由でインストールする。
-    private fun installApk(apk: File, clonePackage: String) {
+    // 作成した複製APK（分割APK含む）をPackageInstallerセッション経由で
+    // まとめてインストールする。
+    private fun installApks(apks: List<File>, clonePackage: String) {
         try {
             val installer = packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(
@@ -312,9 +331,11 @@ class MainActivity : Activity() {
             ).apply { setAppPackageName(clonePackage) }
             val sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
-                session.openWrite("clone.apk", 0, apk.length()).use { out ->
-                    FileInputStream(apk).use { it.copyTo(out) }
-                    session.fsync(out)
+                apks.forEachIndexed { index, apk ->
+                    session.openWrite("clone-$index.apk", 0, apk.length()).use { out ->
+                        FileInputStream(apk).use { it.copyTo(out) }
+                        session.fsync(out)
+                    }
                 }
                 val intent = Intent(ACTION_INSTALL_RESULT).setPackage(packageName)
                 val pendingIntent = android.app.PendingIntent.getBroadcast(
