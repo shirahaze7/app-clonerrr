@@ -31,11 +31,18 @@ object CertGen {
         val keyFile = File(dir, "clone-signing-key.pkcs8")
         val certFile = File(dir, "clone-signing-cert.der")
         if (keyFile.exists() && certFile.exists()) {
-            val privateKey = KeyFactory.getInstance("RSA")
-                .generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
-            val certificate = CertificateFactory.getInstance("X.509")
-                .generateCertificate(ByteArrayInputStream(certFile.readBytes())) as X509Certificate
-            return SigningKey(privateKey, certificate)
+            try {
+                val privateKey = KeyFactory.getInstance("RSA")
+                    .generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
+                val certificate = CertificateFactory.getInstance("X.509")
+                    .generateCertificate(
+                        ByteArrayInputStream(certFile.readBytes())
+                    ) as X509Certificate
+                return SigningKey(privateKey, certificate)
+            } catch (e: Exception) {
+                // 鍵ファイルが壊れている場合は作り直す。
+                // （旧い鍵で署名した複製アプリは上書き更新できなくなる）
+            }
         }
         val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
             .generateKeyPair()

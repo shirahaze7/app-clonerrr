@@ -274,7 +274,11 @@ class MainActivity : Activity() {
                 // ベースだけ入れると INSTALL_FAILED_MISSING_SPLIT になる。
                 val sources = listOf(app.appInfo.sourceDir) +
                     (app.appInfo.splitSourceDirs?.toList() ?: emptyList())
-                val outDir = File(cacheDir, "clones").apply { mkdirs() }
+                val outDir = File(cacheDir, "clones").apply {
+                    mkdirs()
+                    // 前回の複製APKが溜まらないよう、開始前に掃除する。
+                    listFiles()?.forEach { it.delete() }
+                }
                 val signingKey = CertGen.loadOrCreate(filesDir)
                 log("複製開始: ${app.packageName} -> $clonePackage")
                 if (sources.size > 1) {
