@@ -21,15 +21,17 @@ OUT=build/manual
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex"
 
-echo "== aapt2 link =="
+echo "== aapt2 compile/link =="
+"$BUILD_TOOLS/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"
 "$BUILD_TOOLS/aapt2" link \
   -o "$OUT/base.apk" \
   --manifest app/src/main/AndroidManifest.xml \
   -I "$ANDROID_JAR" \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 1 \
-  --version-name 0.1.0
+  --version-code 5 \
+  --version-name 1.0.0 \
+  "$OUT/res.zip"
 
 echo "== kotlinc =="
 "$JAVA" -Xmx1g -cp "$JARS/kotlin-compiler-embeddable-1.9.24.jar:$JARS/kotlin-stdlib-1.9.24.jar:$JARS/trove4j-1.0.20200330.jar:$JARS/annotations-13.0.jar" \
@@ -67,6 +69,6 @@ fi
 "$BUILD_TOOLS/apksigner" sign \
   --ks "$OUT/debug.keystore" --ks-pass pass:android --key-pass pass:android \
   --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-  --out "$OUT/clonerrr-0.1.3.apk" "$OUT/aligned.apk"
-"$BUILD_TOOLS/apksigner" verify --verbose "$OUT/clonerrr-0.1.3.apk" | head -5
-ls -la "$OUT/clonerrr-0.1.3.apk"
+  --out "$OUT/clonerrr-1.0.0.apk" "$OUT/aligned.apk"
+"$BUILD_TOOLS/apksigner" verify --verbose "$OUT/clonerrr-1.0.0.apk" | head -5
+ls -la "$OUT/clonerrr-1.0.0.apk"
