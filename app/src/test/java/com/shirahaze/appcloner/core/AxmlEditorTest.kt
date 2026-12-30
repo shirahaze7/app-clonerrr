@@ -24,6 +24,10 @@ class AxmlEditorTest {
         assertTrue(text.contains("com.example.ap2"))
         assertTrue(text.contains("com.example.ap2.provider"))
         assertTrue(text.contains("com.example.ap2.READ"))
+        // 相対クラス名は元のパッケージ名で絶対化される。
+        assertTrue(text.contains("com.example.app.SubActivity"))
+        // sharedUserIdは複製先パッケージ名に置き換わる。
+        assertFalse(text.contains("com.example.shared"))
         assertTrue(text.contains("com.example.ap2.CUSTOM"))
         // クラス名はdex側の名前と一致させるため変更しない。
         assertTrue(text.contains("com.example.app.MainActivity"))
@@ -55,19 +59,25 @@ class AxmlEditorTest {
             "provider", "authorities", "com.example.app.provider",
             "readPermission", "com.example.app.READ",
             "activity", "name", "com.example.app.MainActivity",
-            "permission", "com.example.app.CUSTOM"
+            "permission", "com.example.app.CUSTOM",
+            "sharedUserId", "com.example.shared",
+            "service", ".SubActivity"
         )
         fun index(s: String) = strings.indexOf(s)
 
         val pool = buildStringPool(strings)
         val elements = ByteArrayOutputStream()
-        elements.write(startElement(index("manifest"), listOf(index("package") to index("com.example.app"))))
+        elements.write(startElement(index("manifest"), listOf(
+            index("package") to index("com.example.app"),
+            index("sharedUserId") to index("com.example.shared")
+        )))
         elements.write(startElement(index("provider"), listOf(
             index("authorities") to index("com.example.app.provider"),
             index("readPermission") to index("com.example.app.READ")
         )))
         elements.write(startElement(index("activity"), listOf(index("name") to index("com.example.app.MainActivity"))))
         elements.write(startElement(index("permission"), listOf(index("name") to index("com.example.app.CUSTOM"))))
+        elements.write(startElement(index("service"), listOf(index("name") to index(".SubActivity"))))
 
         val total = 8 + pool.size + elements.size()
         val out = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
