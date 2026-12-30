@@ -35,6 +35,22 @@ class AxmlEditorTest {
         assertFalse(text.contains("com.example.app.CUSTOM"))
     }
 
+    // アプリ名の変更でlabel属性が新しい文字列を指すことを確認する。
+    @Test
+    fun rewriteManifestReplacesLabel() {
+        val manifest = buildManifest()
+        val rewritten = AxmlEditor.rewriteManifest(
+            manifest,
+            originalPackage = "com.example.app",
+            clonePackage = "com.example.ap2",
+            rewriteActions = true,
+            log = {},
+            newLabel = "複製アプリ"
+        )
+        val text = String(rewritten, Charsets.UTF_8)
+        assertTrue(text.contains("複製アプリ"))
+    }
+
     // 長さの違うパッケージ名でも文字列プールを作り直して書き換えられることを確認する。
     @Test
     fun rewriteManifestSupportsDifferentLength() {
@@ -61,7 +77,8 @@ class AxmlEditorTest {
             "activity", "name", "com.example.app.MainActivity",
             "permission", "com.example.app.CUSTOM",
             "sharedUserId", "com.example.shared",
-            "service", ".SubActivity"
+            "service", ".SubActivity",
+            "application", "label", "元のアプリ名"
         )
         fun index(s: String) = strings.indexOf(s)
 
@@ -78,6 +95,7 @@ class AxmlEditorTest {
         elements.write(startElement(index("activity"), listOf(index("name") to index("com.example.app.MainActivity"))))
         elements.write(startElement(index("permission"), listOf(index("name") to index("com.example.app.CUSTOM"))))
         elements.write(startElement(index("service"), listOf(index("name") to index(".SubActivity"))))
+        elements.write(startElement(index("application"), listOf(index("label") to index("元のアプリ名"))))
 
         val total = 8 + pool.size + elements.size()
         val out = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
