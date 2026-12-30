@@ -22,6 +22,30 @@ class BytePatchTest {
         assertEquals("com.example.ap2 and com.example.ap2", String(data))
     }
 
+    // dex置換後にヘッダのチェックサムと署名が再計算されることを確認する。
+    // これをしないとランタイムがdexを無効とみなし、クラスが見つからなくなる。
+    @Test
+    fun patchDexFixesHeaderChecksumAndSignature() {
+        val dex = ByteArray(128)
+        "dex\n035\u0000".toByteArray(Charsets.US_ASCII).copyInto(dex, 0)
+        val name = "com.example.app".toByteArray(Charsets.UTF_8)
+        name.copyInto(dex, 64)
+        val count = BytePatch.patchDex(dex, "com.example.app", "com.example.ap2")
+        assertEquals(1, count)
+        // 署名（32バイト目以降のSHA-1）が一致すること。
+        val sha1 = java.security.MessageDigest.getInstance("SHA-1")
+        sha1.update(dex, 32, dex.size - 32)
+        assertArrayEquals(sha1.digest(), dex.copyOfRange(12, 32))
+        // チェックサム（12バイト目以降のAdler32）が一致すること。
+        val adler = java.util.zip.Adler32()
+        adler.update(dex, 12, dex.size - 12)
+        val stored = (dex[8].toLong() and 0xFF) or
+            ((dex[9].toLong() and 0xFF) shl 8) or
+            ((dex[10].toLong() and 0xFF) shl 16) or
+            ((dex[11].toLong() and 0xFF) shl 24)
+        assertEquals(adler.value, stored)
+    }
+
     // resources.arscのパッケージ名フィールドが書き換わることを確認する。
     @Test
     fun patchArscRewritesPackageName() {

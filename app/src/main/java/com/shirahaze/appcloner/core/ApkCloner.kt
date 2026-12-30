@@ -147,11 +147,7 @@ object ApkCloner {
             bytes, originalPackage, clonePackage, log
         )
         isDex(name) -> {
-            val count = BytePatch.replaceAll(
-                bytes,
-                originalPackage.toByteArray(Charsets.UTF_8),
-                clonePackage.toByteArray(Charsets.UTF_8)
-            )
+            val count = BytePatch.patchDex(bytes, originalPackage, clonePackage)
             if (count > 0) log("$name: パッケージ名文字列を${count}件置換")
             bytes
         }

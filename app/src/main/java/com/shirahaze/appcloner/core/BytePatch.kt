@@ -11,6 +11,43 @@ package com.shirahaze.appcloner.core
  */
 object BytePatch {
 
+    /**
+     * Patch a dex file: replace package name strings (same length only),
+     * then fix the header checksum and signature. Without the header fix
+     * the runtime treats the dex as corrupt and its classes go missing
+     * (ClassNotFoundException for the Application class).
+     * Returns the number of replaced occurrences.
+     */
+    fun patchDex(data: ByteArray, originalPackage: String, clonePackage: String): Int {
+        val count = replaceAll(
+            data,
+            originalPackage.toByteArray(Charsets.UTF_8),
+            clonePackage.toByteArray(Charsets.UTF_8)
+        )
+        if (count > 0) fixDexHeader(data)
+        return count
+    }
+
+    // dexヘッダのSHA-1署名（12〜32バイト目）とAdler32チェックサム
+    // （8〜12バイト目）を、書き換え後の内容で再計算する。
+    private fun fixDexHeader(data: ByteArray) {
+        if (data.size < 32) return
+        val magic = String(data, 0, 4, Charsets.US_ASCII)
+        if (magic != "dex\n") return
+        // 署名は32バイト目以降のSHA-1。
+        val sha1 = java.security.MessageDigest.getInstance("SHA-1")
+        sha1.update(data, 32, data.size - 32)
+        sha1.digest().copyInto(data, 12)
+        // チェックサムは12バイト目以降のAdler32。
+        val adler = java.util.zip.Adler32()
+        adler.update(data, 12, data.size - 12)
+        val value = adler.value
+        data[8] = (value and 0xFF).toByte()
+        data[9] = ((value shr 8) and 0xFF).toByte()
+        data[10] = ((value shr 16) and 0xFF).toByte()
+        data[11] = ((value shr 24) and 0xFF).toByte()
+    }
+
     /** Replace every occurrence of [from] with [to] (same length). Returns count. */
     fun replaceAll(data: ByteArray, from: ByteArray, to: ByteArray): Int {
         require(from.size == to.size) { "same length required" }

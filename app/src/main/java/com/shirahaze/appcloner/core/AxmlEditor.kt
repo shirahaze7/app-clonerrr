@@ -59,6 +59,19 @@ object AxmlEditor {
                 val value = strings[valueIndex]
                 val newValue: String? = when {
                     element.name == "manifest" && attr.name == "package" -> clonePackage
+                    // sharedUserIdが元のままだと、署名が違うため
+                    // インストールに失敗する。複製先パッケージ名で一意化する。
+                    element.name == "manifest" && attr.name == "sharedUserId" -> clonePackage
+                    // 相対クラス名（".MainActivity"等）はmanifestのパッケージ名
+                    // 基準で解決されるため、元のパッケージ名で絶対化しないと
+                    // 複製先でクラスが見つからなくなる。
+                    attr.name in CLASS_NAME_ATTRIBUTES &&
+                        element.name in COMPONENT_ELEMENTS ->
+                        expandRelativeClassName(value, originalPackage)
+                    // 絶対プロセス名が元のパッケージ名を含む場合、元アプリと
+                    // プロセス名が競合するので複製先に寄せる。
+                    attr.name == "process" -> swapPrefix(value)
+                    attr.name == "taskAffinity" -> swapPrefix(value)
                     element.name == "provider" && attr.name == "authorities" -> {
                         value.split(';').joinToString(";") { authority ->
                             swapPrefix(authority.trim())
@@ -91,8 +104,10 @@ object AxmlEditor {
 
     /**
      * For compiled resource XML files (res/&#42;&#42;/&#42;.xml): replace strings that
-     * are exactly the original package name. Returns null when the file is not
-     * binary XML or nothing changed.
+     * are exactly the original package name, plus authority / account type
+     * attributes (authenticator and sync adapter XML) that belong to the
+     * original package. Returns null when the file is not binary XML or
+     * nothing changed.
      */
     fun rewriteExactPackageStrings(
         data: ByteArray,
@@ -104,10 +119,40 @@ object AxmlEditor {
         } catch (e: Exception) {
             return null
         }
-        if (originalPackage !in parsed.strings) return null
-        val strings = parsed.strings.map { if (it == originalPackage) clonePackage else it }
+        val strings = parsed.strings.toMutableList()
+        var changed = false
+        for ((i, s) in strings.withIndex()) {
+            if (s == originalPackage) {
+                strings[i] = clonePackage
+                changed = true
+            }
+        }
+        // アカウント認証・同期アダプタのXMLでは、authorityやaccountTypeが
+        // 元のまま残ると元アプリと競合する。
+        for (element in parsed.elements) {
+            for (attr in element.attributes) {
+                if (attr.name !in AUTHORITY_ATTRIBUTES) continue
+                val valueIndex = attr.valueStringIndex ?: continue
+                val value = strings[valueIndex]
+                val newValue = when {
+                    value == originalPackage -> clonePackage
+                    value.startsWith("$originalPackage.") ->
+                        clonePackage + value.substring(originalPackage.length)
+                    else -> null
+                }
+                if (newValue != null && newValue != value) {
+                    strings[valueIndex] = newValue
+                    changed = true
+                }
+            }
+        }
+        if (!changed) return null
         return rebuild(data, parsed, strings)
     }
+
+    private val AUTHORITY_ATTRIBUTES = setOf(
+        "contentAuthority", "accountType", "authorities"
+    )
 
     private val PERMISSION_ELEMENTS = setOf(
         "permission", "permission-group", "permission-tree",
@@ -117,6 +162,22 @@ object AxmlEditor {
     private val PERMISSION_ATTRIBUTES = setOf(
         "permission", "readPermission", "writePermission"
     )
+    private val COMPONENT_ELEMENTS = setOf(
+        "application", "activity", "activity-alias", "service",
+        "receiver", "provider", "instrumentation"
+    )
+    private val CLASS_NAME_ATTRIBUTES = setOf(
+        "name", "targetActivity", "backupAgent",
+        "appComponentFactory", "manageSpaceActivity", "zygotePreloadName"
+    )
+
+    // 相対クラス名を元のパッケージ名で絶対化する。既に絶対名ならそのまま。
+    private fun expandRelativeClassName(value: String, originalPackage: String): String? =
+        when {
+            value.startsWith(".") -> originalPackage + value
+            !value.contains('.') -> "$originalPackage.$value"
+            else -> null
+        }
 
     private class Attribute(val name: String, val valueStringIndex: Int?)
     private class Element(val name: String, val attributes: List<Attribute>)
