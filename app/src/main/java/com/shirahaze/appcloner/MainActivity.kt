@@ -466,9 +466,10 @@ class MainActivity : Activity() {
     // 複製済みアプリに対する操作メニューを表示する。
     private fun showCloneActions(clone: CloneEntry) {
         val actions = arrayOf("開く", "さらに複製", "アプリ情報", "アンインストール", "一覧から削除")
+        // AlertDialogはメッセージと選択肢を両方設定すると選択肢が
+        // 表示されなくなるため、パッケージ名はタイトルに含める。
         AlertDialog.Builder(this)
-            .setTitle(clone.label)
-            .setMessage(clone.clonePackage)
+            .setTitle("${clone.label}\n${clone.clonePackage}")
             .setItems(actions) { _, which ->
                 when (which) {
                     0 -> packageManager.getLaunchIntentForPackage(clone.clonePackage)
