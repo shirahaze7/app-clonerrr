@@ -26,7 +26,10 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Button
 import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
 import com.shirahaze.appcloner.core.ApkCloner
 import com.shirahaze.appcloner.core.CertGen
 import java.io.File
@@ -60,6 +63,18 @@ class MainActivity : Activity() {
     private var allApps: List<AppEntry> = emptyList()
     private var shownApps: List<AppEntry> = emptyList()
     private lateinit var adapter: AppAdapter
+    private lateinit var listView: ListView
+    private var showingClones = false
+    private var clones: List<CloneEntry> = emptyList()
+    private var pendingClone: CloneEntry? = null
+
+    // 複製済みアプリの記録（複製先・複製元・アプリ名・作成日時）。
+    private data class CloneEntry(
+        val clonePackage: String,
+        val originalPackage: String,
+        val label: String,
+        val createdAt: Long
+    )
 
     // PackageInstallerからのインストール結果を受け取るレシーバ。
     private val installReceiver = object : BroadcastReceiver() {
@@ -71,6 +86,8 @@ class MainActivity : Activity() {
                     if (confirm != null) startActivity(confirm)
                 }
                 PackageInstaller.STATUS_SUCCESS -> {
+                    pendingClone?.let { saveCloneRecord(it) }
+                    pendingClone = null
                     log("インストール完了")
                     Toast.makeText(context, "インストール完了", Toast.LENGTH_LONG).show()
                 }
@@ -97,7 +114,22 @@ class MainActivity : Activity() {
         }
         root.addView(search)
 
+        // アプリ一覧と複製済み一覧の切り替え。
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(Button(this@MainActivity).apply {
+                text = "アプリ一覧"
+                setOnClickListener { switchTab(false) }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(Button(this@MainActivity).apply {
+                text = "複製済み"
+                setOnClickListener { switchTab(true) }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        root.addView(tabs)
+
         val list = ListView(this)
+        listView = list
         adapter = AppAdapter()
         list.adapter = adapter
         root.addView(
@@ -107,7 +139,11 @@ class MainActivity : Activity() {
             )
         )
         list.setOnItemClickListener { _, _, position, _ ->
-            showCloneDialog(shownApps[position])
+            if (showingClones) {
+                clones.getOrNull(position)?.let { showCloneActions(it) }
+            } else {
+                shownApps.getOrNull(position)?.let { showCloneDialog(it) }
+            }
         }
 
         logView = TextView(this).apply {
@@ -197,6 +233,11 @@ class MainActivity : Activity() {
             setText(suggested)
             setSingleLine(true)
         }
+        val labelInput = EditText(this).apply {
+            setText(app.label)
+            setSingleLine(true)
+            hint = "アプリ名"
+        }
         val splits = app.appInfo.splitSourceDirs
         val message = buildString {
             append("元パッケージ: ${app.packageName}\n")
@@ -211,6 +252,8 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(8), dp(20), 0)
             addView(TextView(this@MainActivity).apply { text = message })
             addView(input)
+            addView(TextView(this@MainActivity).apply { text = "アプリ名:" })
+            addView(labelInput)
         }
         AlertDialog.Builder(this)
             .setTitle("${app.label} を複製")
@@ -224,7 +267,10 @@ class MainActivity : Activity() {
                         toast("元と同じパッケージ名にはできません")
                     isPackageInstalled(clonePackage) ->
                         toast("そのパッケージ名は既にインストールされています")
-                    else -> startClone(app, clonePackage)
+                    else -> startClone(
+                        app, clonePackage,
+                        labelInput.text.toString().trim().ifBlank { app.label }
+                    )
                 }
             }
             .setNegativeButton("キャンセル", null)
@@ -232,7 +278,7 @@ class MainActivity : Activity() {
     }
 
     // インストール許可を確認したうえで、複製処理をバックグラウンドで実行する。
-    private fun startClone(app: AppEntry, clonePackage: String) {
+    private fun startClone(app: AppEntry, clonePackage: String, newLabel: String) {
         if (!packageManager.canRequestPackageInstalls()) {
             AlertDialog.Builder(this)
                 .setTitle("インストール許可が必要です")
@@ -298,6 +344,8 @@ class MainActivity : Activity() {
                         originalPackage = app.packageName,
                         clonePackage = clonePackage,
                         signingKey = signingKey,
+                        // アプリ名の変更はベースAPKのmanifestだけに適用する。
+                        newLabel = if (index == 0 && newLabel != app.label) newLabel else null,
                         log = { message -> log(message) },
                         progress = { done, total ->
                             runOnUiThread {
@@ -311,6 +359,12 @@ class MainActivity : Activity() {
                     log("複製APK作成完了: ${output.name} (${output.length() / 1024} KB)")
                     output
                 }
+                pendingClone = CloneEntry(
+                    clonePackage = clonePackage,
+                    originalPackage = app.packageName,
+                    label = newLabel,
+                    createdAt = System.currentTimeMillis()
+                )
                 runOnUiThread {
                     dialog.dismiss()
                     installApks(outputs, clonePackage)
@@ -356,6 +410,153 @@ class MainActivity : Activity() {
         }
     }
 
+    // アプリ一覧と複製済み一覧を切り替える。
+    private fun switchTab(clonesTab: Boolean) {
+        showingClones = clonesTab
+        if (clonesTab) {
+            loadClones()
+            listView.adapter = CloneAdapter()
+        } else {
+            listView.adapter = adapter
+            filterApps("")
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // アンインストール等から戻ったときに一覧を最新化する。
+        if (showingClones) {
+            loadClones()
+            listView.adapter = CloneAdapter()
+        }
+    }
+
+    // 複製済み一覧を読み込む。記録に加えて、複製用署名鍵の証明書と
+    // 一致するアプリも複製済みとして拾う（記録が消えた場合の救済）。
+    private fun loadClones() {
+        val records = loadCloneRecords().toMutableList()
+        val known = records.map { it.clonePackage }.toMutableSet()
+        try {
+            val cloneCert = CertGen.loadOrCreate(filesDir).certificate.encoded
+            for (app in allApps) {
+                if (app.packageName in known) continue
+                val info = packageManager.getPackageInfo(
+                    app.packageName, PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signers = info.signingInfo?.apkContentsSigners ?: continue
+                if (signers.any { it.toByteArray().contentEquals(cloneCert) }) {
+                    records += CloneEntry(
+                        clonePackage = app.packageName,
+                        originalPackage = "",
+                        label = app.label,
+                        createdAt = info.firstInstallTime
+                    )
+                    known += app.packageName
+                }
+            }
+        } catch (e: Exception) {
+            log("複製済みの走査に失敗: ${e.message}")
+        }
+        // アンインストール済みのものは一覧から除く。
+        clones = records
+            .filter { isPackageInstalled(it.clonePackage) }
+            .sortedByDescending { it.createdAt }
+    }
+
+    // 複製済みアプリに対する操作メニューを表示する。
+    private fun showCloneActions(clone: CloneEntry) {
+        val actions = arrayOf("開く", "さらに複製", "アプリ情報", "アンインストール", "一覧から削除")
+        AlertDialog.Builder(this)
+            .setTitle(clone.label)
+            .setMessage(clone.clonePackage)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> packageManager.getLaunchIntentForPackage(clone.clonePackage)
+                        ?.let { startActivity(it) }
+                        ?: toast("起動できませんでした")
+                    1 -> appEntryFor(clone.clonePackage)
+                        ?.let { showCloneDialog(it) }
+                        ?: toast("複製元が見つかりません")
+                    2 -> startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${clone.clonePackage}")
+                        )
+                    )
+                    3 -> startActivity(
+                        Intent(
+                            Intent.ACTION_DELETE,
+                            Uri.parse("package:${clone.clonePackage}")
+                        )
+                    )
+                    4 -> {
+                        removeCloneRecord(clone.clonePackage)
+                        loadClones()
+                        listView.adapter = CloneAdapter()
+                    }
+                }
+            }
+            .show()
+    }
+
+    // パッケージ名から一覧表示用の情報を作る。
+    private fun appEntryFor(packageName: String): AppEntry? = try {
+        val info = packageManager.getApplicationInfo(packageName, 0)
+        AppEntry(
+            label = info.loadLabel(packageManager).toString(),
+            packageName = packageName,
+            icon = info.loadIcon(packageManager),
+            appInfo = info
+        )
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    // 複製記録をファイルから読み込む。
+    private fun loadCloneRecords(): List<CloneEntry> {
+        val file = File(filesDir, "clones.json")
+        if (!file.exists()) return emptyList()
+        return try {
+            val array = JSONArray(file.readText())
+            (0 until array.length()).map { i ->
+                val obj = array.getJSONObject(i)
+                CloneEntry(
+                    clonePackage = obj.getString("clonePackage"),
+                    originalPackage = obj.optString("originalPackage"),
+                    label = obj.optString("label"),
+                    createdAt = obj.optLong("createdAt")
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    // 複製記録を保存する（同じ複製先があれば置き換える）。
+    private fun saveCloneRecord(entry: CloneEntry) {
+        val records = loadCloneRecords()
+            .filter { it.clonePackage != entry.clonePackage } + entry
+        writeCloneRecords(records)
+    }
+
+    private fun removeCloneRecord(clonePackage: String) {
+        writeCloneRecords(loadCloneRecords().filter { it.clonePackage != clonePackage })
+    }
+
+    private fun writeCloneRecords(records: List<CloneEntry>) {
+        val array = JSONArray()
+        for (record in records) {
+            array.put(
+                JSONObject()
+                    .put("clonePackage", record.clonePackage)
+                    .put("originalPackage", record.originalPackage)
+                    .put("label", record.label)
+                    .put("createdAt", record.createdAt)
+            )
+        }
+        File(filesDir, "clones.json").writeText(array.toString())
+    }
+
     // 時刻付きでログ欄へ1行追加し、最下部までスクロールする。
     private fun log(message: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.JAPAN).format(Date())
@@ -394,6 +595,37 @@ class MainActivity : Activity() {
             val texts = row.getChildAt(1) as LinearLayout
             (texts.getChildAt(0) as TextView).text = app.label
             (texts.getChildAt(1) as TextView).text = app.packageName
+            return row
+        }
+    }
+
+    // 複製済み一覧の1行（アイコン、アプリ名、パッケージ名と作成日時）を描画する。
+    private inner class CloneAdapter : BaseAdapter() {
+        override fun getCount(): Int = clones.size
+        override fun getItem(position: Int): CloneEntry = clones[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                addView(ImageView(this@MainActivity), LinearLayout.LayoutParams(dp(40), dp(40)))
+                val texts = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), 0, 0, 0)
+                    addView(TextView(this@MainActivity).apply { textSize = 16f })
+                    addView(TextView(this@MainActivity).apply { textSize = 12f })
+                }
+                addView(texts)
+            }
+            val clone = clones[position]
+            val entry = appEntryFor(clone.clonePackage)
+            (row.getChildAt(0) as ImageView).setImageDrawable(entry?.icon)
+            val texts = row.getChildAt(1) as LinearLayout
+            (texts.getChildAt(0) as TextView).text = entry?.label ?: clone.label
+            val date = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN)
+                .format(Date(clone.createdAt))
+            (texts.getChildAt(1) as TextView).text = "${clone.clonePackage}（$date）"
             return row
         }
     }
