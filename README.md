@@ -8,8 +8,10 @@ APK書き換え方式でAndroidアプリを複製するツールです。
 ## 使い方
 
 1. アプリを起動し、複製したいアプリを選ぶ
-2. 複製先パッケージ名を確認する（初期値は元の名前と同じ長さの候補）
+2. 複製先パッケージ名とアプリ名を確認する（パッケージ名の初期値は元の名前と同じ長さの候補、アプリ名は変更可能）
 3. 「複製する」を押すとAPKの書き換えと署名が行われ、インストール画面が開く
+
+複製したアプリは「複製済み」タブで管理できます。開く、さらに複製する、アプリ情報、アンインストールができます。
 
 初回は「不明なアプリのインストール」の許可が必要です。
 
@@ -55,8 +57,11 @@ second copy of the same app, for example for another account.
 
 1. Launch the app and pick the app to clone
 2. Confirm the clone package name (the default candidate has the same length
-   as the original)
+   as the original) and the app name, which you can change
 3. Tap "Clone" to rewrite and sign the APK, then install it
+
+Cloned apps can be managed in the "複製済み" (Cloned) tab: open, clone
+again, app info, and uninstall.
 
 You need to allow "install unknown apps" on first use.
 
