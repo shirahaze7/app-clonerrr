@@ -36,7 +36,8 @@ object ApkCloner {
         clonePackage: String,
         signingKey: CertGen.SigningKey,
         log: (String) -> Unit,
-        progress: (done: Int, total: Int) -> Unit
+        progress: (done: Int, total: Int) -> Unit,
+        newLabel: String? = null
     ) {
         // 同じ長さのパッケージ名なら、dex内の文字列まで置換できる。
         val sameLength = originalPackage.length == clonePackage.length
@@ -48,7 +49,7 @@ object ApkCloner {
         try {
             rewriteZip(
                 sourceApk, unsigned, originalPackage, clonePackage,
-                sameLength, log, progress
+                sameLength, log, progress, newLabel
             )
             log("署名中...")
             sign(unsigned, outputApk, signingKey)
@@ -81,7 +82,8 @@ object ApkCloner {
         clonePackage: String,
         sameLength: Boolean,
         log: (String) -> Unit,
-        progress: (done: Int, total: Int) -> Unit
+        progress: (done: Int, total: Int) -> Unit,
+        newLabel: String?
     ) {
         // 進捗表示のため、まずエントリ数だけ数える。
         var total = 0
@@ -107,7 +109,8 @@ object ApkCloner {
                         needsRewrite(name, sameLength) -> {
                             val bytes = rewriteEntry(
                                 name, zip.readBytes(),
-                                originalPackage, clonePackage, sameLength, log
+                                originalPackage, clonePackage, sameLength, log,
+                                newLabel
                             )
                             writeEntry(out, entry, bytes)
                         }
@@ -137,11 +140,12 @@ object ApkCloner {
         originalPackage: String,
         clonePackage: String,
         sameLength: Boolean,
-        log: (String) -> Unit
+        log: (String) -> Unit,
+        newLabel: String?
     ): ByteArray = when {
         name == "AndroidManifest.xml" -> AxmlEditor.rewriteManifest(
             bytes, originalPackage, clonePackage,
-            rewriteActions = sameLength, log = log
+            rewriteActions = sameLength, newLabel = newLabel, log = log
         )
         name == "resources.arsc" -> BytePatch.patchArsc(
             bytes, originalPackage, clonePackage, log

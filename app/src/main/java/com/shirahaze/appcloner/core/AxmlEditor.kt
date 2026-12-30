@@ -38,6 +38,7 @@ object AxmlEditor {
         originalPackage: String,
         clonePackage: String,
         rewriteActions: Boolean,
+        newLabel: String? = null,
         log: (String) -> Unit
     ): ByteArray {
         // 文字列プールを解析し、書き換え対象の文字列だけを差し替える。
@@ -99,7 +100,40 @@ object AxmlEditor {
         if (changed == 0) {
             log("manifest: no strings rewritten (unexpected)")
         }
-        return rebuild(data, parsed, strings)
+        // アプリ名の変更: label属性は文字列リソース参照になっていることが
+        // 多いため、参照先ではなく属性自体を新しい文字列に差し替える。
+        // ランチャー表示はActivity側のlabelが優先されるので両方を対象にする。
+        val labelAttrOffsets = mutableListOf<Int>()
+        if (!newLabel.isNullOrBlank()) {
+            for (element in parsed.elements) {
+                if (element.name !in LABEL_ELEMENTS) continue
+                for (attr in element.attributes) {
+                    if (attr.name == "label") labelAttrOffsets += attr.chunkOffset
+                }
+            }
+            if (labelAttrOffsets.isNotEmpty()) {
+                strings += newLabel
+                log("manifest: アプリ名 -> $newLabel")
+            } else {
+                log("manifest: label属性がないためアプリ名は変更できませんでした")
+            }
+        }
+        val result = rebuild(data, parsed, strings)
+        if (labelAttrOffsets.isNotEmpty()) {
+            // 文字列プールのサイズ変化分だけ属性チャンクの位置がずれる。
+            val shift = result.size - data.size
+            val labelIndex = strings.lastIndex
+            val buf = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN)
+            for (offset in labelAttrOffsets) {
+                val attrOffset = offset + shift
+                buf.putInt(attrOffset + 8, labelIndex) // rawValue
+                buf.putShort(attrOffset + 12, 8) // typedValue size
+                buf.put(attrOffset + 14, 0) // res0
+                buf.put(attrOffset + 15, 0x03) // TYPE_STRING
+                buf.putInt(attrOffset + 16, labelIndex) // data
+            }
+        }
+        return result
     }
 
     /**
@@ -150,6 +184,7 @@ object AxmlEditor {
         return rebuild(data, parsed, strings)
     }
 
+    private val LABEL_ELEMENTS = setOf("application", "activity", "activity-alias")
     private val AUTHORITY_ATTRIBUTES = setOf(
         "contentAuthority", "accountType", "authorities"
     )
@@ -179,7 +214,11 @@ object AxmlEditor {
             else -> null
         }
 
-    private class Attribute(val name: String, val valueStringIndex: Int?)
+    private class Attribute(
+        val name: String,
+        val valueStringIndex: Int?,
+        val chunkOffset: Int
+    )
     private class Element(val name: String, val attributes: List<Attribute>)
 
     private class Parsed(
@@ -282,7 +321,8 @@ object AxmlEditor {
             }
             Attribute(
                 name = strings.getOrElse(attrNameIndex) { "" },
-                valueStringIndex = valueIndex?.takeIf { it in strings.indices }
+                valueStringIndex = valueIndex?.takeIf { it in strings.indices },
+                chunkOffset = attrOffset
             )
         }
         return Element(strings.getOrElse(nameIndex) { "" }, attributes)
