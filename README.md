@@ -1,5 +1,7 @@
 # clonerrr
 
+<p align="center"><img src="docs/icon.png" width="128" alt="clonerrr icon"></p>
+
 APK書き換え方式でAndroidアプリを複製するツールです。
 インストール済みアプリを一覧から選び、パッケージ名を書き換えて再署名したAPKを作成し、そのままインストールします。同じアプリを別アカウント用にもう1つ入れたい場合などに使えます。
 
