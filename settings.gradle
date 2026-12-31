@@ -10,7 +10,21 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // 仮想化エンジン（BlackBox）の依存ライブラリ取得用。
+        maven { url "https://www.jitpack.io" }
+        maven { url "https://maven.aliyun.com/repository/releases" }
+        maven { url "https://maven.aliyun.com/repository/google" }
+        maven { url "https://maven.aliyun.com/repository/central" }
     }
 }
 rootProject.name = "AppCloner"
 include ":app"
+
+// 仮想化エンジンはリポジトリに含めず、scripts/fetch-engine.sh で
+// engine/ 以下に取得する（コミット固定）。
+include ":Bcore"
+project(":Bcore").projectDir = file("engine/Bcore")
+include ":black-reflection"
+project(":black-reflection").projectDir = file("engine/black-reflection")
+include ":compiler"
+project(":compiler").projectDir = file("engine/compiler")
