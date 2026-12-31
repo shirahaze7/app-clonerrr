@@ -29,8 +29,8 @@ echo "== aapt2 compile/link =="
   -I "$ANDROID_JAR" \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  --version-code 7 \
-  --version-name 1.0.2 \
+  --version-code 8 \
+  --version-name 1.1.0-beta.1 \
   "$OUT/res.zip"
 
 echo "== kotlinc =="
@@ -69,6 +69,6 @@ fi
 "$BUILD_TOOLS/apksigner" sign \
   --ks "$OUT/debug.keystore" --ks-pass pass:android --key-pass pass:android \
   --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-  --out "$OUT/clonerrr-1.0.2.apk" "$OUT/aligned.apk"
-"$BUILD_TOOLS/apksigner" verify --verbose "$OUT/clonerrr-1.0.2.apk" | head -5
-ls -la "$OUT/clonerrr-1.0.2.apk"
+  --out "$OUT/clonerrr-1.1.0-beta.1.apk" "$OUT/aligned.apk"
+"$BUILD_TOOLS/apksigner" verify --verbose "$OUT/clonerrr-1.1.0-beta.1.apk" | head -5
+ls -la "$OUT/clonerrr-1.1.0-beta.1.apk"

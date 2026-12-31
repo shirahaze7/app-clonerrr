@@ -24,6 +24,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Button
@@ -32,6 +34,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.shirahaze.appcloner.core.ApkCloner
 import com.shirahaze.appcloner.core.CertGen
+import top.niunaijun.blackbox.BlackBoxCore
 import java.io.File
 import java.io.FileInputStream
 import java.text.SimpleDateFormat
@@ -68,13 +71,19 @@ class MainActivity : Activity() {
     private var clones: List<CloneEntry> = emptyList()
     private var pendingClone: CloneEntry? = null
 
-    // 複製済みアプリの記録（複製先・複製元・アプリ名・作成日時）。
+    // 複製済みアプリの記録（複製先・複製元・アプリ名・作成日時・方式）。
+    // 仮想化方式ではclonePackageは元のパッケージ名のままで、
+    // userId（仮想ユーザー）でインスタンスを区別する。
     private data class CloneEntry(
         val clonePackage: String,
         val originalPackage: String,
         val label: String,
-        val createdAt: Long
-    )
+        val createdAt: Long,
+        val method: String = METHOD_REWRITE,
+        val userId: Int = -1
+    ) {
+        val isVirtual: Boolean get() = method == METHOD_VIRTUAL
+    }
 
     // PackageInstallerからのインストール結果を受け取るレシーバ。
     private val installReceiver = object : BroadcastReceiver() {
@@ -247,9 +256,40 @@ class MainActivity : Activity() {
                 append("ベースAPKと合わせて複製します。")
             }
         }
+        // 複製方式の選択。デフォルトはAPK書き換え方式。
+        val methodGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            addView(RadioButton(this@MainActivity).apply {
+                id = View.generateViewId()
+                text = "APK書き換え"
+                isChecked = true
+            })
+            addView(RadioButton(this@MainActivity).apply {
+                id = View.generateViewId()
+                text = "仮想化"
+            })
+        }
+        val methodNote = TextView(this).apply {
+            text = "パッケージ名を変えた複製APKを作ってインストールします。"
+        }
+        // 仮想化方式ではパッケージ名の入力は不要なので無効化する。
+        methodGroup.setOnCheckedChangeListener { _, checkedId ->
+            val virtual = checkedId == methodGroup.getChildAt(1).id
+            input.isEnabled = !virtual
+            methodNote.text = if (virtual) {
+                "元のパッケージ名のまま仮想環境で動かします。個数制限はなく、" +
+                    "ライセンスがパッケージ名に紐づくアプリでも使えます。" +
+                    "アプリ名は一覧とショートカットの表示名に反映されます。"
+            } else {
+                "パッケージ名を変えた複製APKを作ってインストールします。"
+            }
+        }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
+            addView(TextView(this@MainActivity).apply { text = "複製方式:" })
+            addView(methodGroup)
+            addView(methodNote)
             addView(TextView(this@MainActivity).apply { text = message })
             addView(input)
             addView(TextView(this@MainActivity).apply { text = "アプリ名:" })
@@ -259,6 +299,13 @@ class MainActivity : Activity() {
             .setTitle("${app.label} を複製")
             .setView(container)
             .setPositiveButton("複製する") { _, _ ->
+                val newLabel = labelInput.text.toString().trim().ifBlank { app.label }
+                val virtual = methodGroup.checkedRadioButtonId ==
+                    methodGroup.getChildAt(1).id
+                if (virtual) {
+                    startVirtualClone(app, newLabel)
+                    return@setPositiveButton
+                }
                 val clonePackage = input.text.toString().trim()
                 when {
                     !ApkCloner.isValidPackageName(clonePackage) ->
@@ -267,14 +314,101 @@ class MainActivity : Activity() {
                         toast("元と同じパッケージ名にはできません")
                     isPackageInstalled(clonePackage) ->
                         toast("そのパッケージ名は既にインストールされています")
-                    else -> startClone(
-                        app, clonePackage,
-                        labelInput.text.toString().trim().ifBlank { app.label }
-                    )
+                    else -> startClone(app, clonePackage, newLabel)
                 }
             }
             .setNegativeButton("キャンセル", null)
             .show()
+    }
+
+    // 仮想化方式で複製する。新しい仮想ユーザーを作り、その中に
+    // 元アプリをインストールする。パッケージ名は元のままなので、
+    // ライセンスがパッケージ名に紐づくアプリでも起動できる。
+    private fun startVirtualClone(app: AppEntry, newLabel: String) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("仮想化複製中")
+            .setMessage("仮想環境へインストールしています...")
+            .setCancelable(false)
+            .show()
+        executor.execute {
+            try {
+                val core = BlackBoxCore.get()
+                // 既存の仮想ユーザーと重ならないIDを割り当てる。
+                val usedIds = loadCloneRecords()
+                    .filter { it.isVirtual }.map { it.userId }.toMutableSet()
+                try {
+                    core.users.forEach { usedIds += it.id }
+                } catch (e: Exception) {
+                    log("仮想ユーザー一覧の取得に失敗: ${e.message}")
+                }
+                var userId = 1
+                while (userId in usedIds) userId++
+                log("仮想化複製開始: ${app.packageName} (user=$userId)")
+                core.createUser(userId)
+                val result = core.installPackageAsUser(app.packageName, userId)
+                if (!result.success) {
+                    throw IllegalStateException(result.msg ?: "インストールに失敗しました")
+                }
+                saveCloneRecord(
+                    CloneEntry(
+                        clonePackage = app.packageName,
+                        originalPackage = app.packageName,
+                        label = newLabel,
+                        createdAt = System.currentTimeMillis(),
+                        method = METHOD_VIRTUAL,
+                        userId = userId
+                    )
+                )
+                log("仮想化複製完了: $newLabel (user=$userId)")
+                runOnUiThread {
+                    dialog.dismiss()
+                    toast("仮想化複製が完了しました")
+                    if (showingClones) {
+                        loadClones()
+                        listView.adapter = CloneAdapter()
+                    }
+                }
+            } catch (e: Exception) {
+                log("仮想化複製エラー: ${e.javaClass.simpleName}: ${e.message}")
+                runOnUiThread {
+                    dialog.dismiss()
+                    toast("仮想化複製に失敗しました。ログを確認してください")
+                }
+            }
+        }
+    }
+
+    // 仮想化インスタンスをホーム画面ショートカットとして置く。
+    // 表示名は複製時に指定したアプリ名になる。
+    private fun createVirtualShortcut(clone: CloneEntry) {
+        try {
+            val shortcutManager =
+                getSystemService(android.content.pm.ShortcutManager::class.java)
+            if (shortcutManager == null || !shortcutManager.isRequestPinShortcutSupported) {
+                toast("この端末ではショートカットを作成できません")
+                return
+            }
+            val intent = Intent(this, VirtualLaunchActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                putExtra(VirtualLaunchActivity.EXTRA_PACKAGE, clone.clonePackage)
+                putExtra(VirtualLaunchActivity.EXTRA_USER_ID, clone.userId)
+            }
+            val icon = appEntryFor(clone.originalPackage)?.icon
+            val builder = android.content.pm.ShortcutInfo.Builder(
+                this, "virtual-${clone.clonePackage}-${clone.userId}"
+            )
+                .setShortLabel(clone.label)
+                .setIntent(intent)
+            if (icon is android.graphics.drawable.BitmapDrawable) {
+                builder.setIcon(
+                    android.graphics.drawable.Icon.createWithBitmap(icon.bitmap)
+                )
+            }
+            shortcutManager.requestPinShortcut(builder.build(), null)
+        } catch (e: Exception) {
+            log("ショートカット作成エラー: ${e.message}")
+            toast("ショートカットを作成できませんでした")
+        }
     }
 
     // インストール許可を確認したうえで、複製処理をバックグラウンドで実行する。
@@ -435,7 +569,8 @@ class MainActivity : Activity() {
     // 一致するアプリも複製済みとして拾う（記録が消えた場合の救済）。
     private fun loadClones() {
         val records = loadCloneRecords().toMutableList()
-        val known = records.map { it.clonePackage }.toMutableSet()
+        val known = records.filter { !it.isVirtual }
+            .map { it.clonePackage }.toMutableSet()
         try {
             val cloneCert = CertGen.loadOrCreate(filesDir).certificate.encoded
             for (app in allApps) {
@@ -458,13 +593,29 @@ class MainActivity : Activity() {
             log("複製済みの走査に失敗: ${e.message}")
         }
         // アンインストール済みのものは一覧から除く。
+        // 仮想化方式はエンジン側に残っているかで判定する。
         clones = records
-            .filter { isPackageInstalled(it.clonePackage) }
+            .filter { record ->
+                if (record.isVirtual) {
+                    try {
+                        BlackBoxCore.get()
+                            .isInstalled(record.clonePackage, record.userId)
+                    } catch (e: Exception) {
+                        true
+                    }
+                } else {
+                    isPackageInstalled(record.clonePackage)
+                }
+            }
             .sortedByDescending { it.createdAt }
     }
 
     // 複製済みアプリに対する操作メニューを表示する。
     private fun showCloneActions(clone: CloneEntry) {
+        if (clone.isVirtual) {
+            showVirtualCloneActions(clone)
+            return
+        }
         val actions = arrayOf("開く", "さらに複製", "アプリ情報", "アンインストール", "一覧から削除")
         // AlertDialogはメッセージと選択肢を両方設定すると選択肢が
         // 表示されなくなるため、パッケージ名はタイトルに含める。
@@ -491,10 +642,75 @@ class MainActivity : Activity() {
                         )
                     )
                     4 -> {
-                        removeCloneRecord(clone.clonePackage)
+                        removeCloneRecord(clone)
                         loadClones()
                         listView.adapter = CloneAdapter()
                     }
+                }
+            }
+            .show()
+    }
+
+    // 仮想化インスタンスに対する操作メニューを表示する。
+    private fun showVirtualCloneActions(clone: CloneEntry) {
+        val actions = arrayOf(
+            "開く", "さらに複製", "ホーム画面にショートカットを作成",
+            "データを削除", "削除"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("${clone.label}\n${clone.clonePackage}（仮想化 user=${clone.userId}）")
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> executor.execute {
+                        val launched = try {
+                            BlackBoxCore.get().launchApk(clone.clonePackage, clone.userId)
+                        } catch (e: Exception) {
+                            log("仮想化起動エラー: ${e.message}")
+                            false
+                        }
+                        if (!launched) runOnUiThread { toast("起動できませんでした") }
+                    }
+                    1 -> appEntryFor(clone.originalPackage)
+                        ?.let { showCloneDialog(it) }
+                        ?: toast("複製元が見つかりません")
+                    2 -> createVirtualShortcut(clone)
+                    3 -> AlertDialog.Builder(this)
+                        .setTitle("データを削除しますか？")
+                        .setMessage("${clone.label} の仮想環境内のデータが消えます。")
+                        .setPositiveButton("削除") { _, _ ->
+                            executor.execute {
+                                try {
+                                    BlackBoxCore.get()
+                                        .clearPackage(clone.clonePackage, clone.userId)
+                                    log("仮想化データを削除: ${clone.label}")
+                                } catch (e: Exception) {
+                                    log("データ削除エラー: ${e.message}")
+                                }
+                            }
+                        }
+                        .setNegativeButton("キャンセル", null)
+                        .show()
+                    4 -> AlertDialog.Builder(this)
+                        .setTitle("削除しますか？")
+                        .setMessage("${clone.label} の仮想化インスタンスを削除します。")
+                        .setPositiveButton("削除") { _, _ ->
+                            executor.execute {
+                                try {
+                                    BlackBoxCore.get().uninstallPackageAsUser(
+                                        clone.clonePackage, clone.userId
+                                    )
+                                } catch (e: Exception) {
+                                    log("仮想化削除エラー: ${e.message}")
+                                }
+                                removeCloneRecord(clone)
+                                runOnUiThread {
+                                    loadClones()
+                                    listView.adapter = CloneAdapter()
+                                }
+                            }
+                        }
+                        .setNegativeButton("キャンセル", null)
+                        .show()
                 }
             }
             .show()
@@ -525,7 +741,9 @@ class MainActivity : Activity() {
                     clonePackage = obj.getString("clonePackage"),
                     originalPackage = obj.optString("originalPackage"),
                     label = obj.optString("label"),
-                    createdAt = obj.optLong("createdAt")
+                    createdAt = obj.optLong("createdAt"),
+                    method = obj.optString("method", METHOD_REWRITE),
+                    userId = obj.optInt("userId", -1)
                 )
             }
         } catch (e: Exception) {
@@ -535,14 +753,17 @@ class MainActivity : Activity() {
 
     // 複製記録を保存する（同じ複製先があれば置き換える）。
     private fun saveCloneRecord(entry: CloneEntry) {
-        val records = loadCloneRecords()
-            .filter { it.clonePackage != entry.clonePackage } + entry
+        val records = loadCloneRecords().filterNot { sameClone(it, entry) } + entry
         writeCloneRecords(records)
     }
 
-    private fun removeCloneRecord(clonePackage: String) {
-        writeCloneRecords(loadCloneRecords().filter { it.clonePackage != clonePackage })
+    private fun removeCloneRecord(entry: CloneEntry) {
+        writeCloneRecords(loadCloneRecords().filterNot { sameClone(it, entry) })
     }
+
+    // 同じ複製かどうかは方式・パッケージ名・仮想ユーザーIDで判定する。
+    private fun sameClone(a: CloneEntry, b: CloneEntry): Boolean =
+        a.method == b.method && a.clonePackage == b.clonePackage && a.userId == b.userId
 
     private fun writeCloneRecords(records: List<CloneEntry>) {
         val array = JSONArray()
@@ -553,6 +774,8 @@ class MainActivity : Activity() {
                     .put("originalPackage", record.originalPackage)
                     .put("label", record.label)
                     .put("createdAt", record.createdAt)
+                    .put("method", record.method)
+                    .put("userId", record.userId)
             )
         }
         File(filesDir, "clones.json").writeText(array.toString())
@@ -620,18 +843,26 @@ class MainActivity : Activity() {
                 addView(texts)
             }
             val clone = clones[position]
-            val entry = appEntryFor(clone.clonePackage)
+            val entry = appEntryFor(
+                if (clone.isVirtual) clone.originalPackage else clone.clonePackage
+            )
             (row.getChildAt(0) as ImageView).setImageDrawable(entry?.icon)
             val texts = row.getChildAt(1) as LinearLayout
-            (texts.getChildAt(0) as TextView).text = entry?.label ?: clone.label
+            // 複製時に指定したアプリ名を優先して表示する。
+            (texts.getChildAt(0) as TextView).text =
+                clone.label.ifBlank { entry?.label ?: clone.clonePackage }
             val date = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN)
                 .format(Date(clone.createdAt))
-            (texts.getChildAt(1) as TextView).text = "${clone.clonePackage}（$date）"
+            val methodLabel = if (clone.isVirtual) "仮想化" else "書き換え"
+            (texts.getChildAt(1) as TextView).text =
+                "[$methodLabel] ${clone.clonePackage}（$date）"
             return row
         }
     }
 
     companion object {
         private const val ACTION_INSTALL_RESULT = "com.shirahaze.appcloner.INSTALL_RESULT"
+        private const val METHOD_REWRITE = "rewrite"
+        private const val METHOD_VIRTUAL = "virtual"
     }
 }

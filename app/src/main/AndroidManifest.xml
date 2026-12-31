@@ -12,6 +12,7 @@
     </queries>
 
     <application
+        android:name=".ClonerrrApp"
         android:label="clonerrr"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -25,5 +26,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 仮想化インスタンスをホーム画面ショートカットから起動するための入口。 -->
+        <activity
+            android:name=".VirtualLaunchActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>
