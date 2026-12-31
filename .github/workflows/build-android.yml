@@ -31,7 +31,7 @@ jobs:
 
       # 仮想化エンジン（BlackBox）をコミット固定で取得する。
       - name: Fetch virtualization engine
-        run: ./scripts/fetch-engine.sh
+        run: sh ./scripts/fetch-engine.sh
 
       - name: Install Android SDK packages
         run: |
